@@ -98,6 +98,49 @@ Flight::route('POST /reserver', function () {
         return;
     }
 
+    $dateJourObjet = DateTimeImmutable::createFromFormat('!Y-m-d', $dateJour);
+    $erreursJour = DateTimeImmutable::getLastErrors();
+    $jourValide = $dateJourObjet !== false
+        && ($erreursJour === false || ($erreursJour['warning_count'] === 0 && $erreursJour['error_count'] === 0))
+        && $dateJourObjet->format('Y-m-d') === $dateJour;
+    $delaiPreparation = $jourValide
+        ? (int) $dateJourObjet->diff($dateDebutObjet)->format('%r%a')
+        : null;
+
+    if (!$jourValide || $delaiPreparation < 2) {
+        Flight::render('accueil', [
+            'reservations' => $pdo->query('SELECT * FROM reservations ORDER BY date_debut, id')->fetchAll(),
+            'menus' => $pdo->query('SELECT code, libelle, prix FROM menus ORDER BY prix')->fetchAll(),
+            'message' => 'R3 : le premier jour doit être au moins 2 jours après la date du jour.',
+            'type' => 'erreur',
+            'saisie' => $saisie,
+            'dateJour' => $dateJour,
+        ]);
+        return;
+    }
+
+    $verifierDisponibilite = $pdo->prepare(
+        "SELECT COALESCE(SUM(couverts), 0)
+         FROM reservations
+         WHERE statut = 'confirmee'
+           AND date_debut <= :jour
+           AND date_fin >= :jour"
+    );
+    for ($jour = $dateDebutObjet; $jour <= $dateFinObjet; $jour = $jour->modify('+1 day')) {
+        $verifierDisponibilite->execute([':jour' => $jour->format('Y-m-d')]);
+        if ((int) $verifierDisponibilite->fetchColumn() + (int) $texteCouverts > 120) {
+            Flight::render('accueil', [
+                'reservations' => $pdo->query('SELECT * FROM reservations ORDER BY date_debut, id')->fetchAll(),
+                'menus' => $pdo->query('SELECT code, libelle, prix FROM menus ORDER BY prix')->fetchAll(),
+                'message' => 'R4 : il ne reste pas assez de places pour toute la période.',
+                'type' => 'erreur',
+                'saisie' => $saisie,
+                'dateJour' => $dateJour,
+            ]);
+            return;
+        }
+    }
+
     $inserer = $pdo->prepare(
         "INSERT INTO reservations
             (client, menu, couverts, date_debut, date_fin, montant, statut, date_reservation)
