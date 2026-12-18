@@ -5,6 +5,7 @@ declare(strict_types=1);
 require __DIR__ . '/../vendor/autoload.php';
 
 use App\Database;
+use App\CalculPrix;
 
 Flight::set('flight.views.path', __DIR__ . '/../views');
 
@@ -39,8 +40,9 @@ Flight::route('POST /reserver', function () {
         'date_fin' => $dateFin,
     ];
 
-    $menuExiste = $pdo->prepare('SELECT 1 FROM menus WHERE code = :code');
+    $menuExiste = $pdo->prepare('SELECT prix FROM menus WHERE code = :code');
     $menuExiste->execute([':code' => $menu]);
+    $prixCouvert = $menuExiste->fetchColumn();
     $couvertsValides = preg_match('/\A[0-9]+\z/', $texteCouverts) === 1;
 
     if (
@@ -49,7 +51,7 @@ Flight::route('POST /reserver', function () {
         || !$couvertsValides
         || (int) $texteCouverts < 1
         || (int) $texteCouverts > 50
-        || $menuExiste->fetchColumn() === false
+        || $prixCouvert === false
     ) {
         Flight::render('accueil', [
             'reservations' => $pdo->query('SELECT * FROM reservations ORDER BY date_debut, id')->fetchAll(),
@@ -119,6 +121,9 @@ Flight::route('POST /reserver', function () {
         return;
     }
 
+    $repas = (int) $texteCouverts * $duree;
+    $montant = CalculPrix::calculer($repas, (int) $prixCouvert, $delaiPreparation);
+
     $verifierDisponibilite = $pdo->prepare(
         "SELECT COALESCE(SUM(couverts), 0)
          FROM reservations
@@ -145,7 +150,7 @@ Flight::route('POST /reserver', function () {
         "INSERT INTO reservations
             (client, menu, couverts, date_debut, date_fin, montant, statut, date_reservation)
          VALUES
-            (:client, :menu, :couverts, :date_debut, :date_fin, 0, 'confirmee', :date_reservation)"
+            (:client, :menu, :couverts, :date_debut, :date_fin, :montant, 'confirmee', :date_reservation)"
     );
     $inserer->execute([
         ':client' => $client,
@@ -153,13 +158,14 @@ Flight::route('POST /reserver', function () {
         ':couverts' => (int) $texteCouverts,
         ':date_debut' => $dateDebut,
         ':date_fin' => $dateFin,
+        ':montant' => $montant,
         ':date_reservation' => $dateJour,
     ]);
 
     Flight::render('accueil', [
         'reservations' => $pdo->query('SELECT * FROM reservations ORDER BY date_debut, id')->fetchAll(),
         'menus' => $pdo->query('SELECT code, libelle, prix FROM menus ORDER BY prix')->fetchAll(),
-        'message' => 'Réservation enregistrée.',
+        'message' => 'Réservation enregistrée. Montant : ' . number_format($montant, 0, '', ' ') . ' Ar.',
         'type' => 'succes',
         'saisie' => [],
         'dateJour' => $dateJour,
